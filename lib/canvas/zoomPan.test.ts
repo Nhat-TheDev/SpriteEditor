@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { screenToPixel, clampZoom } from './zoomPan'
+import { screenToPixel, clampZoom, clampPan } from './zoomPan'
 
 describe('screenToPixel', () => {
   it('converts a screen coordinate to a pixel coordinate at zoom 1', () => {
@@ -30,5 +30,32 @@ describe('clampZoom', () => {
 
   it('passes through values in range', () => {
     expect(clampZoom(10)).toBe(10)
+  })
+})
+
+describe('clampPan', () => {
+  it('leaves a pan alone while enough of the canvas is visible', () => {
+    // 320px canvas centred in 720px: 200px free on either side
+    expect(clampPan(10, 32, 10, 720, 32)).toBe(10)
+    expect(clampPan(-10, 32, 10, 720, 32)).toBe(-10)
+  })
+
+  it('stops with the margin still visible on either side', () => {
+    expect(clampPan(-1000, 32, 10, 720, 32)).toBeCloseTo((32 - 320 - 200) / 10)
+    expect(clampPan(1000, 32, 10, 720, 32)).toBeCloseTo((720 - 32 - 200) / 10)
+  })
+
+  it('measures from the edge when the canvas is larger than the viewport', () => {
+    expect(clampPan(-1000, 64, 20, 720, 32)).toBeCloseTo((32 - 1280) / 20)
+    expect(clampPan(1000, 64, 20, 720, 32)).toBeCloseTo((720 - 32) / 20)
+  })
+
+  it('keeps the whole canvas visible when it is smaller than the margin', () => {
+    expect(clampPan(-1000, 16, 1, 720, 32)).toBe(-352)
+    expect(clampPan(1000, 16, 1, 720, 32)).toBe(352)
+  })
+
+  it('does not limit anything before the viewport has a size', () => {
+    expect(clampPan(-1000, 32, 10, 0, 32)).toBe(-1000)
   })
 })

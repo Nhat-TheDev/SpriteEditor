@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, act } from '@testing-library/react'
 import { Editor } from './Editor'
 import { useProjectStore, createEmptyProject } from '../../lib/store/projectStore'
-import { saveAutosave } from '../../lib/file/autosave'
+import { saveAutosave, loadAutosave } from '../../lib/file/autosave'
 
 describe('Editor', () => {
   beforeEach(() => {
@@ -61,5 +61,41 @@ describe('Editor', () => {
     useProjectStore.getState().commitStroke('Pencil')
     vi.advanceTimersByTime(5 * 60 * 1000)
     expect(localStorage.getItem('spritepaint-autosave')).not.toBeNull()
+  })
+
+  it('autosaves the pixels of a floating selection without ending it', () => {
+    vi.useFakeTimers()
+    render(<Editor />)
+    const store = useProjectStore.getState()
+    act(() => {
+      store.paintAt(1, 1, '#ff0000')
+      store.commitStroke('Pencil')
+      store.startLassoSelection([{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 2, y: 2 }, { x: 0, y: 2 }])
+    })
+    act(() => void vi.advanceTimersByTime(5 * 60 * 1000))
+    const saved = loadAutosave()!
+    expect(saved.frames[0].layerPixels[saved.activeLayerId]).toContain('#ff0000')
+    expect(useProjectStore.getState().selection).not.toBeNull()
+  })
+
+  it('warns when an autosave fails, until the work is saved', () => {
+    vi.useFakeTimers()
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    try {
+      render(<Editor />)
+      act(() => {
+        useProjectStore.getState().paintAt(0, 0, '#ff0000')
+        useProjectStore.getState().commitStroke('Pencil')
+      })
+      expect(screen.queryByRole('alert')).toBeNull()
+      act(() => void vi.advanceTimersByTime(5 * 60 * 1000))
+      expect(screen.getByRole('alert')).toHaveTextContent(/autosave failed/i)
+      act(() => useProjectStore.getState().markSaved())
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      setItem.mockRestore()
+    }
   })
 })

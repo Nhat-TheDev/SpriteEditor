@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { useProjectStore, createEmptyProject } from './projectStore'
+import { useProjectStore, createEmptyProject, settledProject } from './projectStore'
 
 describe('createEmptyProject', () => {
   it('creates a project with one layer, one frame, all-transparent pixels', () => {
@@ -807,5 +807,172 @@ describe('renameProject', () => {
     useProjectStore.getState().newProject('Old', 4, 4)
     useProjectStore.getState().renameProject('New')
     expect(useProjectStore.getState().project.name).toBe('New')
+  })
+})
+
+describe('structural edits', () => {
+  const store = () => useProjectStore.getState()
+
+  beforeEach(() => {
+    store().newProject('Structure', 4, 4)
+    store().addLayer()
+    store().addFrame()
+    store().paintAt(0, 0, '#ff0000')
+    store().commitStroke('Pencil')
+    store().markSaved()
+  })
+
+  it.each([
+    ['Add layer', () => store().addLayer()],
+    ['Delete layer', () => store().removeLayer(store().project.activeLayerId)],
+    ['Reorder layer', () => store().reorderLayer(0, 1)],
+    ['Add frame', () => store().addFrame()],
+    ['Duplicate frame', () => store().duplicateFrame(1)],
+    ['Delete frame', () => store().removeFrame(1)],
+    ['Reorder frame', () => store().reorderFrame(0, 1)],
+    ['Change FPS', () => store().setFps(24)],
+  ])('%s is recorded, marks the project dirty, and can be undone', (label, act) => {
+    const before = store().project
+    const entries = store().history.length
+    act()
+    expect(store().project).not.toEqual(before)
+    expect(store().isDirty).toBe(true)
+    expect(store().history).toHaveLength(entries + 1)
+    expect(store().historyLabels.at(-1)).toBe(label)
+    store().undo()
+    expect(store().project).toEqual(before)
+  })
+
+  it('drops the redo stack, so Redo cannot wipe out a layer added after an undo', () => {
+    store().undo()
+    store().addLayer()
+    const layers = store().project.layers.length
+    store().redo()
+    expect(store().project.layers).toHaveLength(layers)
+  })
+
+  it('does not record an edit that changes nothing', () => {
+    const entries = store().history.length
+    store().reorderLayer(0, 0)
+    store().reorderFrame(1, 1)
+    store().setFps(store().project.fps)
+    expect(store().history).toHaveLength(entries)
+    expect(store().isDirty).toBe(false)
+  })
+
+  it.each([
+    ['renaming the project', () => store().renameProject('New name')],
+    ['renaming a layer', () => store().renameLayer(store().project.activeLayerId, 'Body')],
+    ['toggling visibility', () => store().toggleLayerVisibility(store().project.activeLayerId)],
+    ['changing symmetry', () => store().setSymmetryMode('x')],
+    ['adding a palette colour', () => store().addPaletteColor('#123456')],
+  ])('%s marks the project dirty without using a history slot', (_name, act) => {
+    const entries = store().history.length
+    act()
+    expect(store().isDirty).toBe(true)
+    expect(store().history).toHaveLength(entries)
+  })
+
+  it.each([
+    ['undo', () => store().undo()],
+    ['redo', () => { store().undo(); store().markSaved(); store().redo() }],
+    ['rewindTo', () => store().rewindTo(0)],
+  ])('%s marks a saved project dirty again', (_name, act) => {
+    act()
+    expect(store().isDirty).toBe(true)
+  })
+})
+
+describe('floating selection safety', () => {
+  const store = () => useProjectStore.getState()
+  const pixelsOf = (frameIndex: number, layerId = store().project.activeLayerId) =>
+    store().project.frames[frameIndex].layerPixels[layerId]
+  const painted = (pixels: (string | null)[]) => pixels.filter((p) => p !== null).length
+  const float = () =>
+    store().startLassoSelection([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }])
+
+  // frame 0 holds a red 2x2 block, frame 1 a single green pixel; frame 0 is active
+  beforeEach(() => {
+    store().newProject('Float', 4, 4)
+    for (const [x, y] of [[0, 0], [1, 0], [0, 1], [1, 1]]) store().paintAt(x, y, '#ff0000')
+    store().commitStroke('Pencil')
+    store().addFrame()
+    store().paintAt(3, 3, '#00ff00')
+    store().commitStroke('Pencil')
+    store().setActiveFrame(0)
+  })
+
+  it('switching frame puts the selection back on the frame it was cut from', () => {
+    float()
+    store().setActiveFrame(1)
+    expect(store().selection).toBeNull()
+    expect(painted(pixelsOf(0))).toBe(4)
+    expect(painted(pixelsOf(1))).toBe(1)
+    store().cancelSelection()
+    expect(painted(pixelsOf(1))).toBe(1)
+  })
+
+  it('switching layer puts the selection back on the layer it was cut from', () => {
+    const original = store().project.activeLayerId
+    store().addLayer()
+    const other = store().project.activeLayerId
+    store().setActiveLayer(original)
+    float()
+    store().setActiveLayer(other)
+    expect(store().selection).toBeNull()
+    expect(painted(pixelsOf(0, original))).toBe(4)
+    expect(painted(pixelsOf(0, other))).toBe(0)
+  })
+
+  it('selecting the frame and layer that are already active keeps it floating', () => {
+    float()
+    store().setActiveFrame(0)
+    store().setActiveLayer(store().project.activeLayerId)
+    expect(store().selection).not.toBeNull()
+  })
+
+  it.each([
+    ['addFrame', () => store().addFrame()],
+    ['addLayer', () => store().addLayer()],
+    ['setPalette', () => store().setPalette(['#123456'])],
+  ])('undoing %s made while floating does not leave a hole', (_name, act) => {
+    const layerId = store().project.activeLayerId
+    float()
+    act()
+    store().undo()
+    expect(painted(pixelsOf(0, layerId))).toBe(4)
+  })
+
+  it('undo only cancels the selection', () => {
+    const before = store().project
+    const entries = store().history.length
+    float()
+    store().undo()
+    expect(store().selection).toBeNull()
+    expect(store().project).toEqual(before)
+    expect(store().history).toHaveLength(entries)
+  })
+
+  it.each([
+    ['redo', () => store().redo()],
+    ['rewindTo', () => store().rewindTo(0)],
+  ])('%s drops the selection instead of carrying it into another state', (_name, act) => {
+    store().undo()
+    store().setActiveFrame(0)
+    float()
+    act()
+    expect(store().selection).toBeNull()
+    expect(painted(pixelsOf(0))).toBe(4)
+  })
+
+  it('settledProject includes the floating pixels and leaves the selection alone', () => {
+    float()
+    store().moveSelection(2, 0)
+    const settled = settledProject(store())
+    const pixels = settled.frames[0].layerPixels[settled.activeLayerId]
+    expect(painted(pixels)).toBe(4)
+    expect(pixels[2]).toBe('#ff0000')
+    expect(store().selection).not.toBeNull()
+    expect(painted(pixelsOf(0))).toBe(0)
   })
 })

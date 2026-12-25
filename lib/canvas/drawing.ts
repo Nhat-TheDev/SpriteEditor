@@ -46,6 +46,7 @@ export function setPixelWithSymmetry(
   mode: SymmetryMode
 ): Pixel[] {
   const next = pixels.slice()
+  if (x < 0 || x >= width || y < 0 || y >= height) return next
   next[pixelIndex(x, y, width)] = color
   for (const p of getSymmetricPoints(x, y, width, height, mode)) {
     next[pixelIndex(p.x, p.y, width)] = color
@@ -166,11 +167,45 @@ export function midpointEllipsePoints(
       p2 += dx - dy + rx2
     }
   }
+  // a very flat ellipse reaches y = 0 before x gets to rx, leaving its tips off
+  for (; x <= rx; x++) addQuadrantOrSpan(x, 0)
 
   return Array.from(points).map((key) => {
     const [px, py] = key.split(',').map(Number)
     return { x: px, y: py }
   })
+}
+
+/**
+ * The ellipse that exactly fills the box between two opposite corners. An even
+ * side has no centre pixel, so the odd-sized ellipse one pixel smaller is split
+ * down the middle and its right (or bottom) half moved over by one.
+ */
+export function ellipseInBox(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  filled: boolean
+): { x: number; y: number }[] {
+  const left = Math.min(x0, x1)
+  const top = Math.min(y0, y1)
+  const spanX = Math.abs(x1 - x0)
+  const spanY = Math.abs(y1 - y0)
+  if (spanX < 2 || spanY < 2) return rectanglePoints(x0, y0, x1, y1, filled)
+
+  const rx = Math.floor(spanX / 2)
+  const ry = Math.floor(spanY / 2)
+  const cx = left + rx
+  const cy = top + ry
+  const split = (value: number, centre: number, gap: number) => {
+    if (value < centre) return [value]
+    if (value > centre) return [value + gap]
+    return gap === 0 ? [value] : [value, value + gap]
+  }
+  return midpointEllipsePoints(cx, cy, rx, ry, filled).flatMap((p) =>
+    split(p.x, cx, spanX % 2).flatMap((x) => split(p.y, cy, spanY % 2).map((y) => ({ x, y })))
+  )
 }
 
 export function floodFill(

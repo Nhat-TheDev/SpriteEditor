@@ -66,7 +66,7 @@ describe('setPixelWithSymmetry', () => {
   })
 })
 
-import { bresenhamLine, rectanglePoints, midpointEllipsePoints, floodFill } from './drawing'
+import { bresenhamLine, rectanglePoints, midpointEllipsePoints, ellipseInBox, floodFill } from './drawing'
 
 describe('bresenhamLine', () => {
   it('draws a horizontal line', () => {
@@ -147,5 +147,42 @@ describe('floodFill', () => {
     const result = floodFill(pixels, 2, 2, 0, 0, null)
     expect(result).toEqual(pixels)
     expect(result).not.toBe(pixels)
+  })
+})
+
+describe('drawing outside the canvas', () => {
+  it.each([[4, 0], [-1, 1], [0, 4], [0, -1]])('ignores a pixel at (%i, %i)', (x, y) => {
+    const pixels = createEmptyPixels(4, 4)
+    expect(setPixelWithSymmetry(pixels, 4, 4, x, y, '#ff0000', 'xy')).toEqual(pixels)
+  })
+})
+
+describe('ellipseInBox', () => {
+  it('touches all four sides of the box, never leaves it, and is symmetric at every size', () => {
+    const wrong: string[] = []
+    for (let w = 1; w <= 24; w++) {
+      for (let h = 1; h <= 24; h++) {
+        for (const filled of [true, false]) {
+          const points = ellipseInBox(2, 3, w + 1, h + 2, filled).map((p) => ({ x: p.x - 2, y: p.y - 3 }))
+          const keys = new Set(points.map((p) => `${p.x},${p.y}`))
+          const xs = points.map((p) => p.x)
+          const ys = points.map((p) => p.y)
+          const fits =
+            Math.min(...xs) === 0 && Math.max(...xs) === w - 1 && Math.min(...ys) === 0 && Math.max(...ys) === h - 1
+          const symmetric = points.every((p) => keys.has(`${w - 1 - p.x},${p.y}`) && keys.has(`${p.x},${h - 1 - p.y}`))
+          if (!fits || !symmetric) wrong.push(`${w}x${h} filled=${filled}`)
+        }
+      }
+    }
+    expect(wrong).toEqual([])
+  })
+
+  it('gives the same shape whichever corner the drag starts from', () => {
+    const sorted = (points: { x: number; y: number }[]) => points.map((p) => `${p.x},${p.y}`).sort()
+    expect(sorted(ellipseInBox(7, 5, 0, 0, false))).toEqual(sorted(ellipseInBox(0, 0, 7, 5, false)))
+  })
+
+  it('leaves the inside empty when not filled', () => {
+    expect(ellipseInBox(0, 0, 7, 7, false).some((p) => p.x === 3 && p.y === 3)).toBe(false)
   })
 })

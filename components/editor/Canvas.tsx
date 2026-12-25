@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useProjectStore } from '../../lib/store/projectStore'
 import { compositeFrame, pixelsToImageData } from '../../lib/canvas/compositing'
 import { pasteSelection } from '../../lib/canvas/transform'
-import { screenToPixel, clampZoom } from '../../lib/canvas/zoomPan'
-import { bresenhamLine, rectanglePoints, midpointEllipsePoints } from '../../lib/canvas/drawing'
+import { screenToPixel, clampZoom, clampPan } from '../../lib/canvas/zoomPan'
+import { bresenhamLine, rectanglePoints, ellipseInBox } from '../../lib/canvas/drawing'
 
 const TOOL_LABELS: Record<string, string> = {
   pencil: 'Pencil',
@@ -13,6 +13,7 @@ const TOOL_LABELS: Record<string, string> = {
 }
 
 const VIEWPORT_PADDING = 32
+const MIN_VISIBLE_CANVAS = 32
 
 // Below this the rasterised buffer collapses to nothing and the drag can never
 // be undone by dragging back out, so corner resizing stops here.
@@ -43,6 +44,7 @@ export function Canvas() {
   const isPanningRef = useRef(false)
   const panStartRef = useRef({ clientX: 0, clientY: 0, panX: 0, panY: 0 })
   const shapeStartRef = useRef<{ x: number; y: number } | null>(null)
+  const lastPaintedRef = useRef({ x: 0, y: 0 })
   const SHAPE_TOOLS = new Set(['line', 'rectangle', 'ellipse'])
   const project = useProjectStore((s) => s.project)
   const projectRevision = useProjectStore((s) => s.projectRevision)
@@ -130,6 +132,34 @@ export function Canvas() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectRevision])
 
+  function panInView(x: number, y: number) {
+    const viewport = containerRef.current?.parentElement
+    if (!viewport) return { x, y }
+    return {
+      x: clampPan(x, project.width, zoom, viewport.clientWidth, MIN_VISIBLE_CANVAS),
+      y: clampPan(y, project.height, zoom, viewport.clientHeight, MIN_VISIBLE_CANVAS),
+    }
+  }
+
+  // Panning starts on the canvas itself, so a canvas that zooming or a smaller
+  // viewport (more layers, a resized window) pushed out of view could not be
+  // dragged back.
+  useEffect(() => {
+    const viewport = containerRef.current?.parentElement
+    if (!viewport) return
+    const keepInView = () => {
+      const current = useProjectStore.getState()
+      const next = panInView(current.panX, current.panY)
+      if (next.x !== current.panX || next.y !== current.panY) setPan(next.x, next.y)
+    }
+    keepInView()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(keepInView)
+    observer.observe(viewport)
+    return () => observer.disconnect()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoom, project.width, project.height])
+
   // Onion skin lives on its own canvas underneath the real one rather than
   // being blended into the same ImageData: putImageData replaces rather than
   // composites, so sharing one canvas would mean hand-writing RGB blending for
@@ -151,7 +181,7 @@ export function Canvas() {
     const canvas = canvasRef.current
     if (!canvas) return null
     const rect = canvas.getBoundingClientRect()
-    const { x, y } = screenToPixel(clientX, clientY, rect, zoom, -panX, -panY)
+    const { x, y } = screenToPixel(clientX, clientY, rect, zoom, 0, 0)
     if (x < 0 || x >= project.width || y < 0 || y >= project.height) return null
     return { x, y }
   }
@@ -160,7 +190,7 @@ export function Canvas() {
     const canvas = canvasRef.current
     if (!canvas) return null
     const rect = canvas.getBoundingClientRect()
-    const { x, y } = screenToPixel(clientX, clientY, rect, zoom, -panX, -panY)
+    const { x, y } = screenToPixel(clientX, clientY, rect, zoom, 0, 0)
     return { x, y }
   }
 
@@ -172,7 +202,7 @@ export function Canvas() {
     const canvas = canvasRef.current
     if (!canvas) return null
     const rect = canvas.getBoundingClientRect()
-    const { x, y } = screenToPixel(clientX, clientY, rect, zoom, -panX, -panY)
+    const { x, y } = screenToPixel(clientX, clientY, rect, zoom, 0, 0)
     return {
       x: Math.min(project.width - 1, Math.max(0, x)),
       y: Math.min(project.height - 1, Math.max(0, y)),
@@ -257,6 +287,7 @@ export function Canvas() {
     const p = pointToPixel(e.clientX, e.clientY)
     if (!p) return
     isPaintingRef.current = true
+    lastPaintedRef.current = p
     paintPixelForActiveTool(p.x, p.y)
   }
 
@@ -265,7 +296,8 @@ export function Canvas() {
       const start = panStartRef.current
       const dx = (e.clientX - start.clientX) / zoom
       const dy = (e.clientY - start.clientY) / zoom
-      setPan(start.panX + dx, start.panY + dy)
+      const next = panInView(start.panX + dx, start.panY + dy)
+      setPan(next.x, next.y)
       return
     }
     if (activeTool === 'lasso' && !selection && isPaintingRef.current) {
@@ -309,9 +341,15 @@ export function Canvas() {
       return
     }
     if (!isPaintingRef.current) return
-    const p = pointToPixel(e.clientX, e.clientY)
+    const p = pointToProjectedPixel(e.clientX, e.clientY)
     if (!p) return
-    paintPixelForActiveTool(p.x, p.y)
+    const last = lastPaintedRef.current
+    if (p.x === last.x && p.y === last.y) return
+    lastPaintedRef.current = p
+    for (const point of bresenhamLine(last.x, last.y, p.x, p.y)) {
+      if (point.x < 0 || point.x >= project.width || point.y < 0 || point.y >= project.height) continue
+      paintPixelForActiveTool(point.x, point.y)
+    }
   }
 
   function handlePointerUp(e: React.PointerEvent<HTMLCanvasElement>) {
@@ -338,7 +376,7 @@ export function Canvas() {
     if (SHAPE_TOOLS.has(activeTool) && isPaintingRef.current) {
       isPaintingRef.current = false
       const start = shapeStartRef.current
-      const end = pointToPixel(e.clientX, e.clientY)
+      const end = pointToPixelClamped(e.clientX, e.clientY)
       shapeStartRef.current = null
       if (!start || !end) return
       if (activeTool === 'line') {
@@ -352,11 +390,7 @@ export function Canvas() {
         }
         commitStroke('Rectangle')
       } else if (activeTool === 'ellipse') {
-        const cx = Math.round((start.x + end.x) / 2)
-        const cy = Math.round((start.y + end.y) / 2)
-        const rx = Math.max(1, Math.round(Math.abs(end.x - start.x) / 2))
-        const ry = Math.max(1, Math.round(Math.abs(end.y - start.y) / 2))
-        for (const p of midpointEllipsePoints(cx, cy, rx, ry, shapeFilled)) {
+        for (const p of ellipseInBox(start.x, start.y, end.x, end.y, shapeFilled)) {
           paintAt(p.x, p.y, activeColor)
         }
         commitStroke('Ellipse')
@@ -400,10 +434,11 @@ export function Canvas() {
   return (
     <div
       ref={containerRef}
-      className="checkerboard relative"
+      className="checkerboard relative m-auto shrink-0"
       style={{
         width: project.width * zoom,
         height: project.height * zoom,
+        transform: `translate(${panX * zoom}px, ${panY * zoom}px)`,
         // Drawn as an outline, not a border: Tailwind's preflight sets
         // box-sizing: border-box globally, so a 2px border would shrink this
         // element's content box to (width*zoom - 4)px. The background
