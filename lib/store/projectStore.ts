@@ -78,17 +78,53 @@ export function createEmptyProject(name: string, width: number, height: number):
 
 const HISTORY_LIMIT = 50
 
-// Edits that throw colours away are recorded like a stroke, so Undo brings the
-// palette back. Adding a colour is not: nothing is lost, and every click on
-// "+" would otherwise use up one of the 50 history slots.
-function replacePalette(state: ProjectStoreState, palette: string[], label: string) {
-  return {
-    project: { ...state.project, palette },
-    history: [...state.history, state.project].slice(-HISTORY_LIMIT),
-    historyLabels: [...state.historyLabels, label].slice(-HISTORY_LIMIT),
-    future: [],
-    isDirty: true,
-  }
+/**
+ * Applies a change to the project as one undoable step. A floating selection is
+ * put back first: its pixels are cut out of the layer, so recording the project
+ * as it stands would make Undo return to the hole.
+ */
+function edit(label: string, change: (project: Project) => Project) {
+  const { selection, commitSelection } = useProjectStore.getState()
+  if (selection) commitSelection()
+  useProjectStore.setState((state) => {
+    const project = change(state.project)
+    if (project === state.project) return state
+    return {
+      project,
+      history: [...state.history, state.project].slice(-HISTORY_LIMIT),
+      historyLabels: [...state.historyLabels, label].slice(-HISTORY_LIMIT),
+      future: [],
+      isDirty: true,
+    }
+  })
+}
+
+function move<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+  const next = items.slice()
+  const [moved] = next.splice(fromIndex, 1)
+  next.splice(toIndex, 0, moved)
+  return next
+}
+
+/** The project with a floating selection's pixels in place, without ending the selection. */
+export function settledProject({
+  project,
+  selection,
+  selectionOffset,
+}: Pick<ProjectStoreState, 'project' | 'selection' | 'selectionOffset'>): Project {
+  if (!selection) return project
+  const frame = project.frames[project.activeFrameIndex]
+  const layerId = project.activeLayerId
+  const pasted = pasteSelection(
+    frame.layerPixels[layerId],
+    project.width,
+    project.height,
+    selection,
+    Math.round(selectionOffset.x),
+    Math.round(selectionOffset.y)
+  )
+  const nextFrame = { ...frame, layerPixels: { ...frame.layerPixels, [layerId]: pasted } }
+  return { ...project, frames: project.frames.map((f, i) => (i === project.activeFrameIndex ? nextFrame : f)) }
 }
 
 interface ProjectStoreState {
@@ -267,7 +303,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       return { history, historyLabels, future: [], isDirty: true, pendingSnapshot: null }
     }),
 
-  undo: () =>
+  undo: () => {
+    if (get().selection) {
+      get().cancelSelection()
+      return
+    }
     set((state) => {
       if (state.history.length === 0) return state
       const previous = state.history[state.history.length - 1]
@@ -276,10 +316,13 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         history: state.history.slice(0, -1),
         historyLabels: state.historyLabels.slice(0, -1),
         future: [state.project, ...state.future],
+        isDirty: true,
       }
-    }),
+    })
+  },
 
-  redo: () =>
+  redo: () => {
+    if (get().selection) get().cancelSelection()
     set((state) => {
       if (state.future.length === 0) return state
       const [next, ...rest] = state.future
@@ -288,13 +331,16 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         future: rest,
         history: [...state.history, state.project],
         historyLabels: [...state.historyLabels, 'Redo'],
+        isDirty: true,
       }
-    }),
+    })
+  },
 
   // history[i] holds the state BEFORE action i (needed for undo); the state
   // AFTER action i — what rewindTo(i) should jump to — is therefore
   // history[i + 1], or the current project when i is the most recent action.
-  rewindTo: (index) =>
+  rewindTo: (index) => {
+    if (get().selection) get().cancelSelection()
     set((state) => {
       if (index < 0 || index >= state.historyLabels.length) return state
       const target = index + 1 < state.history.length ? state.history[index + 1] : state.project
@@ -303,9 +349,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         history: state.history.slice(0, index + 1),
         historyLabels: state.historyLabels.slice(0, index + 1),
         future: [],
+        isDirty: true,
         pendingSnapshot: null,
       }
-    }),
+    })
+  },
 
   markSaved: () => set({ isDirty: false }),
 
@@ -330,7 +378,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       }
     }),
 
-  setSymmetryMode: (mode) => set((state) => ({ project: { ...state.project, symmetryMode: mode } })),
+  setSymmetryMode: (mode) =>
+    set((state) => ({ project: { ...state.project, symmetryMode: mode }, isDirty: true })),
 
   // View preference, not project data: it is not saved with the file and does
   // not reset when a new project is created, the same way zoom does not.
@@ -338,31 +387,25 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   toggleOnionSkin: () => set((state) => ({ onionSkin: !state.onionSkin })),
 
   reorderLayer: (fromIndex, toIndex) =>
-    set((state) => {
-      const { project } = state
-      if (toIndex < 0 || toIndex >= project.layers.length) return state
-      const layers = project.layers.slice()
-      const [moved] = layers.splice(fromIndex, 1)
-      layers.splice(toIndex, 0, moved)
-      return { project: { ...project, layers } }
+    edit('Reorder layer', (project) => {
+      if (toIndex < 0 || toIndex >= project.layers.length || toIndex === fromIndex) return project
+      return { ...project, layers: move(project.layers, fromIndex, toIndex) }
     }),
 
   addLayer: () =>
-    set((state) => {
-      const { project } = state
+    edit('Add layer', (project) => {
       const layer: Layer = { id: nextId('layer'), name: `Layer ${project.layers.length + 1}`, visible: true }
       const nextLayers = [...project.layers, layer]
       const nextFrames = project.frames.map((f) => ({
         ...f,
         layerPixels: { ...f.layerPixels, [layer.id]: createEmptyPixels(project.width, project.height) },
       }))
-      return { project: { ...project, layers: nextLayers, frames: nextFrames, activeLayerId: layer.id } }
+      return { ...project, layers: nextLayers, frames: nextFrames, activeLayerId: layer.id }
     }),
 
   removeLayer: (id) =>
-    set((state) => {
-      const { project } = state
-      if (project.layers.length <= 1) return state
+    edit('Delete layer', (project) => {
+      if (project.layers.length <= 1) return project
       const nextLayers = project.layers.filter((l) => l.id !== id)
       const nextFrames = project.frames.map((f) => {
         const rest = { ...f.layerPixels }
@@ -370,7 +413,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         return { ...f, layerPixels: rest }
       })
       const activeLayerId = project.activeLayerId === id ? nextLayers[0].id : project.activeLayerId
-      return { project: { ...project, layers: nextLayers, frames: nextFrames, activeLayerId } }
+      return { ...project, layers: nextLayers, frames: nextFrames, activeLayerId }
     }),
 
   toggleLayerVisibility: (id) =>
@@ -379,6 +422,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         ...state.project,
         layers: state.project.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)),
       },
+      isDirty: true,
     })),
 
   renameLayer: (id, name) =>
@@ -387,26 +431,30 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         ...state.project,
         layers: state.project.layers.map((l) => (l.id === id ? { ...l, name } : l)),
       },
+      isDirty: true,
     })),
 
-  setActiveLayer: (id) => set((state) => ({ project: { ...state.project, activeLayerId: id } })),
+  // A floating selection belongs to the frame and layer it was cut from, so put
+  // it back before either one changes.
+  setActiveLayer: (id) => {
+    if (get().selection && id !== get().project.activeLayerId) get().commitSelection()
+    set((state) => ({ project: { ...state.project, activeLayerId: id } }))
+  },
 
   addFrame: () =>
-    set((state) => {
-      const { project } = state
+    edit('Add frame', (project) => {
       const layerPixels: Record<string, Pixel[]> = {}
       for (const layer of project.layers) {
         layerPixels[layer.id] = createEmptyPixels(project.width, project.height)
       }
       const nextFrames = [...project.frames, { id: nextId('frame'), layerPixels }]
-      return { project: { ...project, frames: nextFrames, activeFrameIndex: nextFrames.length - 1 } }
+      return { ...project, frames: nextFrames, activeFrameIndex: nextFrames.length - 1 }
     }),
 
   duplicateFrame: (index) =>
-    set((state) => {
-      const { project } = state
+    edit('Duplicate frame', (project) => {
       const source = project.frames[index]
-      if (!source) return state
+      if (!source) return project
       const copy = {
         id: nextId('frame'),
         layerPixels: Object.fromEntries(
@@ -414,7 +462,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         ),
       }
       const nextFrames = [...project.frames.slice(0, index + 1), copy, ...project.frames.slice(index + 1)]
-      return { project: { ...project, frames: nextFrames, activeFrameIndex: index + 1 } }
+      return { ...project, frames: nextFrames, activeFrameIndex: index + 1 }
     }),
 
   copyFrame: () => {
@@ -431,62 +479,45 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     })
   },
 
-  pasteFrame: () => {
-    if (get().selection) get().commitSelection()
-    set((state) => {
-      const { project, frameClipboard } = state
-      if (!frameClipboard) return state
+  pasteFrame: () =>
+    edit('Paste frame', (project) => {
+      const { frameClipboard } = get()
+      if (!frameClipboard) return project
       const layerPixels = clipboardLayerPixels(project, frameClipboard)
       const frames = project.frames.map((f, i) => (i === project.activeFrameIndex ? { ...f, layerPixels } : f))
-      return {
-        project: { ...project, frames },
-        history: [...state.history, project].slice(-HISTORY_LIMIT),
-        historyLabels: [...state.historyLabels, 'Paste frame'].slice(-HISTORY_LIMIT),
-        future: [],
-        isDirty: true,
-      }
-    })
-  },
+      return { ...project, frames }
+    }),
 
-  pasteFrameAsNew: () => {
-    if (get().selection) get().commitSelection()
-    set((state) => {
-      const { project, frameClipboard } = state
-      if (!frameClipboard) return state
+  pasteFrameAsNew: () =>
+    edit('Paste frame as new', (project) => {
+      const { frameClipboard } = get()
+      if (!frameClipboard) return project
       const at = project.activeFrameIndex + 1
       const created = { id: nextId('frame'), layerPixels: clipboardLayerPixels(project, frameClipboard) }
       const frames = [...project.frames.slice(0, at), created, ...project.frames.slice(at)]
-      return {
-        project: { ...project, frames, activeFrameIndex: at },
-        history: [...state.history, project].slice(-HISTORY_LIMIT),
-        historyLabels: [...state.historyLabels, 'Paste frame as new'].slice(-HISTORY_LIMIT),
-        future: [],
-        isDirty: true,
-      }
-    })
-  },
+      return { ...project, frames, activeFrameIndex: at }
+    }),
 
   removeFrame: (index) =>
-    set((state) => {
-      const { project } = state
-      if (project.frames.length <= 1) return state
+    edit('Delete frame', (project) => {
+      if (project.frames.length <= 1) return project
       const nextFrames = project.frames.filter((_, i) => i !== index)
       const activeFrameIndex = Math.min(project.activeFrameIndex, nextFrames.length - 1)
-      return { project: { ...project, frames: nextFrames, activeFrameIndex } }
+      return { ...project, frames: nextFrames, activeFrameIndex }
     }),
 
   reorderFrame: (fromIndex, toIndex) =>
-    set((state) => {
-      const { project } = state
-      const frames = project.frames.slice()
-      const [moved] = frames.splice(fromIndex, 1)
-      frames.splice(toIndex, 0, moved)
-      return { project: { ...project, frames, activeFrameIndex: toIndex } }
+    edit('Reorder frame', (project) => {
+      if (toIndex === fromIndex) return project
+      return { ...project, frames: move(project.frames, fromIndex, toIndex), activeFrameIndex: toIndex }
     }),
 
-  setActiveFrame: (index) => set((state) => ({ project: { ...state.project, activeFrameIndex: index } })),
+  setActiveFrame: (index) => {
+    if (get().selection && index !== get().project.activeFrameIndex) get().commitSelection()
+    set((state) => ({ project: { ...state.project, activeFrameIndex: index } }))
+  },
 
-  setFps: (fps) => set((state) => ({ project: { ...state.project, fps } })),
+  setFps: (fps) => edit('Change FPS', (project) => (fps === project.fps ? project : { ...project, fps })),
 
   moveLayerContent: (dx, dy) =>
     set((state) => {
@@ -572,23 +603,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   commitSelection: () =>
     set((state) => {
-      const { project, selection, selectionOffset } = state
-      if (!selection) return state
-      const frame = project.frames[project.activeFrameIndex]
-      const layerId = project.activeLayerId
-      const pixels = frame.layerPixels[layerId]
-      const pasted = pasteSelection(
-        pixels,
-        project.width,
-        project.height,
-        selection,
-        Math.round(selectionOffset.x),
-        Math.round(selectionOffset.y)
-      )
-      const nextFrame = { ...frame, layerPixels: { ...frame.layerPixels, [layerId]: pasted } }
-      const nextFrames = project.frames.map((f, i) => (i === project.activeFrameIndex ? nextFrame : f))
+      if (!state.selection) return state
       return {
-        project: { ...project, frames: nextFrames },
+        project: settledProject(state),
         selection: null,
         originalSelectionBuffer: null,
         preSelectionPixels: null,
@@ -682,28 +699,27 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       }
     }),
 
+  // Not an undoable step: nothing is lost, and every click on "+" would
+  // otherwise use up one of the 50 history slots.
   addPaletteColor: (color) =>
     set((state) => {
       if (state.project.palette.includes(color)) return state
-      return { project: { ...state.project, palette: [...state.project.palette, color] } }
+      return { project: { ...state.project, palette: [...state.project.palette, color] }, isDirty: true }
     }),
 
   removePaletteColor: (color) =>
-    set((state) => {
-      if (!state.project.palette.includes(color)) return state
-      return replacePalette(
-        state,
-        state.project.palette.filter((c) => c !== color),
-        'Remove colour'
-      )
-    }),
+    edit('Remove colour', (project) =>
+      project.palette.includes(color)
+        ? { ...project, palette: project.palette.filter((c) => c !== color) }
+        : project
+    ),
 
   setPalette: (colors, label = 'Change palette') =>
-    set((state) => {
-      const current = state.project.palette
-      if (colors.length === current.length && colors.every((c, i) => c === current[i])) return state
-      return replacePalette(state, colors, label)
+    edit(label, (project) => {
+      const current = project.palette
+      if (colors.length === current.length && colors.every((c, i) => c === current[i])) return project
+      return { ...project, palette: colors }
     }),
 
-  renameProject: (name) => set((state) => ({ project: { ...state.project, name } })),
+  renameProject: (name) => set((state) => ({ project: { ...state.project, name }, isDirty: true })),
 }))

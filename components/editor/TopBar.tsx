@@ -1,8 +1,9 @@
 'use client'
 
 import { useState } from 'react'
-import { useProjectStore } from '../../lib/store/projectStore'
+import { settledProject, useProjectStore } from '../../lib/store/projectStore'
 import { downloadProjectFile, deserializeProject } from '../../lib/file/projectFile'
+import { clearAutosave } from '../../lib/file/autosave'
 import { exportFramePNG, exportSpritesheetPNG, downloadBlob } from '../../lib/file/exportPng'
 import type { SymmetryMode } from '../../lib/types'
 
@@ -35,8 +36,9 @@ export function TopBar({ onNewProject }: TopBarProps) {
   }
 
   function handleSave() {
-    downloadProjectFile(project)
+    downloadProjectFile(settledProject(useProjectStore.getState()))
     markSaved()
+    clearAutosave()
   }
 
   async function handleOpen(e: React.ChangeEvent<HTMLInputElement>) {
@@ -45,7 +47,8 @@ export function TopBar({ onNewProject }: TopBarProps) {
     const text = await file.text()
     try {
       const loaded = deserializeProject(text)
-      loadProject(loaded)
+      const { isDirty } = useProjectStore.getState()
+      if (!isDirty || window.confirm('Discard unsaved changes and open this project?')) loadProject(loaded)
       setOpenError(null)
     } catch {
       setOpenError('Invalid project file')
@@ -54,13 +57,13 @@ export function TopBar({ onNewProject }: TopBarProps) {
   }
 
   async function handleExportPng() {
-    const blob = await exportFramePNG(project)
+    const blob = await exportFramePNG(settledProject(useProjectStore.getState()))
     downloadBlob(blob, `${project.name}.png`)
     markSaved()
   }
 
   async function handleExportSpritesheet() {
-    const blob = await exportSpritesheetPNG(project)
+    const blob = await exportSpritesheetPNG(settledProject(useProjectStore.getState()))
     downloadBlob(blob, `${project.name}-spritesheet.png`)
     markSaved()
   }

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
 import { Canvas } from './Canvas'
 import { useProjectStore } from '../../lib/store/projectStore'
+import type { Tool } from '../../lib/types'
 
 describe('Canvas', () => {
   beforeEach(() => {
@@ -615,5 +616,81 @@ describe('Canvas overlay stacking', () => {
     expect(sprite).toBeLessThan(guides)
     expect(guides).toBeLessThan(lasso)
     expect(lasso).toBeLessThan(selectionBox)
+  })
+})
+
+describe('Canvas pointer accuracy', () => {
+  function setup(size: number, tool: Tool, left = 0) {
+    useProjectStore.getState().newProject('Test', size, size)
+    useProjectStore.getState().setActiveTool(tool)
+    render(<Canvas />)
+    act(() => useProjectStore.getState().setZoom(10))
+    const canvas = screen.getByTestId('sprite-canvas') as HTMLCanvasElement
+    const extent = size * 10
+    canvas.getBoundingClientRect = () => ({
+      left, top: 0, width: extent, height: extent, right: left + extent, bottom: extent, x: left, y: 0, toJSON: () => {},
+    })
+    return canvas
+  }
+
+  function paintedCells() {
+    const { project } = useProjectStore.getState()
+    return project.frames[0].layerPixels[project.activeLayerId].flatMap((p, i) =>
+      p === null ? [] : [`${i % project.width},${Math.floor(i / project.width)}`]
+    )
+  }
+
+  it('moves the canvas when panned and still paints the pixel under the pointer', () => {
+    // 20 is where the browser reports the canvas once it has moved 2 pixels at zoom 10
+    const canvas = setup(4, 'pencil', 20)
+    act(() => useProjectStore.getState().setPan(2, 0))
+    expect(canvas.parentElement!.style.transform).toBe('translate(20px, 0px)')
+    fireEvent.pointerDown(canvas, { clientX: 25, clientY: 5 })
+    fireEvent.pointerUp(canvas, { clientX: 25, clientY: 5 })
+    expect(paintedCells()).toEqual(['0,0'])
+  })
+
+  it('joins the points of a fast pencil drag', () => {
+    const canvas = setup(6, 'pencil')
+    fireEvent.pointerDown(canvas, { clientX: 5, clientY: 5 })
+    fireEvent.pointerMove(canvas, { clientX: 45, clientY: 5 })
+    fireEvent.pointerUp(canvas, { clientX: 45, clientY: 5 })
+    expect(paintedCells()).toEqual(['0,0', '1,0', '2,0', '3,0', '4,0'])
+  })
+
+  it('does not join the end of one stroke to the start of the next', () => {
+    const canvas = setup(6, 'pencil')
+    for (const x of [5, 55]) {
+      fireEvent.pointerDown(canvas, { clientX: x, clientY: 5 })
+      fireEvent.pointerUp(canvas, { clientX: x, clientY: 5 })
+    }
+    expect(paintedCells()).toEqual(['0,0', '5,0'])
+  })
+
+  it('carries a stroke up to the edge when the pointer leaves the canvas', () => {
+    const canvas = setup(4, 'pencil')
+    fireEvent.pointerDown(canvas, { clientX: 5, clientY: 5 })
+    fireEvent.pointerMove(canvas, { clientX: 95, clientY: 5 })
+    fireEvent.pointerUp(canvas, { clientX: 95, clientY: 5 })
+    expect(paintedCells()).toEqual(['0,0', '1,0', '2,0', '3,0'])
+  })
+
+  it('keeps a shape released outside the canvas, stopping it at the edge', () => {
+    const canvas = setup(4, 'line')
+    fireEvent.pointerDown(canvas, { clientX: 15, clientY: 5 })
+    fireEvent.pointerUp(canvas, { clientX: 95, clientY: 5 })
+    expect(paintedCells()).toEqual(['1,0', '2,0', '3,0'])
+  })
+
+  it('fits an ellipse dragged over the whole canvas without wrapping pixels round the edge', () => {
+    const canvas = setup(8, 'ellipse')
+    useProjectStore.getState().setShapeFilled(false)
+    fireEvent.pointerDown(canvas, { clientX: 5, clientY: 5 })
+    fireEvent.pointerUp(canvas, { clientX: 75, clientY: 75 })
+    const { project } = useProjectStore.getState()
+    expect(project.frames[0].layerPixels[project.activeLayerId]).toHaveLength(64)
+    const cells = paintedCells()
+    expect(cells).not.toContain('0,0')
+    for (const edge of ['0,3', '7,3', '3,0', '3,7']) expect(cells).toContain(edge)
   })
 })

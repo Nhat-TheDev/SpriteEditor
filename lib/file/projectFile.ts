@@ -1,7 +1,7 @@
-import type { Project } from '../types'
+import type { Pixel, Project } from '../types'
 
 export function serializeProject(project: Project): string {
-  return JSON.stringify(project, null, 2)
+  return JSON.stringify(project)
 }
 
 export function deserializeProject(json: string): Project {
@@ -14,21 +14,67 @@ export function deserializeProject(json: string): Project {
   if (!isValidProject(parsed)) {
     throw new Error('Invalid project file')
   }
-  return parsed
+  return repairProject(parsed)
+}
+
+function repairProject(project: Project): Project {
+  const { width, height, layers, frames, activeFrameIndex, activeLayerId } = project
+  return {
+    ...project,
+    frames: frames.map((frame) => ({
+      ...frame,
+      layerPixels: Object.fromEntries(
+        layers.map(({ id }) => [id, fitPixels(frame.layerPixels[id], width * height)])
+      ),
+    })),
+    activeFrameIndex: frames[activeFrameIndex] ? activeFrameIndex : 0,
+    activeLayerId: layers.some(({ id }) => id === activeLayerId) ? activeLayerId : layers[0].id,
+  }
+}
+
+// Files saved while the ellipse tool could draw past the canvas hold arrays
+// longer than width * height.
+function fitPixels(pixels: Pixel[], length: number): Pixel[] {
+  return Array.from({ length }, (_, i) => (typeof pixels[i] === 'string' ? pixels[i] : null))
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return Number.isInteger(value) && (value as number) > 0
+}
+
+function isLayer(value: unknown): value is Record<string, unknown> & { id: string } {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.visible === 'boolean'
+  )
+}
+
+function isFrame(value: unknown, layerIds: string[]): boolean {
+  if (!isRecord(value) || typeof value.id !== 'string') return false
+  const { layerPixels } = value
+  return isRecord(layerPixels) && layerIds.every((id) => Array.isArray(layerPixels[id]))
 }
 
 function isValidProject(value: unknown): value is Project {
-  if (typeof value !== 'object' || value === null) return false
-  const v = value as Record<string, unknown>
+  if (!isRecord(value)) return false
+  const v = value
+  if (!Array.isArray(v.layers) || v.layers.length === 0 || !v.layers.every(isLayer)) return false
+  const layerIds = v.layers.map((layer) => layer.id)
   return (
     typeof v.name === 'string' &&
-    typeof v.width === 'number' &&
-    v.width > 0 &&
-    typeof v.height === 'number' &&
-    v.height > 0 &&
+    isPositiveInteger(v.width) &&
+    isPositiveInteger(v.height) &&
     typeof v.fps === 'number' &&
-    Array.isArray(v.layers) &&
+    v.fps > 0 &&
     Array.isArray(v.frames) &&
+    v.frames.length > 0 &&
+    v.frames.every((frame) => isFrame(frame, layerIds)) &&
     typeof v.activeFrameIndex === 'number' &&
     typeof v.activeLayerId === 'string' &&
     Array.isArray(v.palette) &&

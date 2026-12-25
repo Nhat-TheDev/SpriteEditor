@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useProjectStore } from '../../lib/store/projectStore'
+import { settledProject, useProjectStore } from '../../lib/store/projectStore'
 import { saveAutosave, loadAutosave, clearAutosave } from '../../lib/file/autosave'
 import { TopBar } from './TopBar'
 import { ToolSidebar } from './ToolSidebar'
@@ -17,7 +17,9 @@ const AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000
 export function Editor() {
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   const [restoreOpen, setRestoreOpen] = useState(false)
+  const [autosaveFailed, setAutosaveFailed] = useState(false)
   const loadProject = useProjectStore((s) => s.loadProject)
+  const isDirty = useProjectStore((s) => s.isDirty)
 
   useEffect(() => {
     // Reads localStorage (an external system) once on mount; can't become a
@@ -30,7 +32,7 @@ export function Editor() {
   useEffect(() => {
     const interval = setInterval(() => {
       const state = useProjectStore.getState()
-      if (state.isDirty) saveAutosave(state.project)
+      if (state.isDirty) setAutosaveFailed(!saveAutosave(settledProject(state)))
     }, AUTOSAVE_INTERVAL_MS)
     return () => clearInterval(interval)
   }, [])
@@ -53,9 +55,14 @@ export function Editor() {
     <div className="h-screen overflow-x-auto bg-background text-foreground">
       <div className="flex h-full min-w-[1024px] flex-col">
         <TopBar onNewProject={() => setNewProjectOpen(true)} />
+        {autosaveFailed && isDirty && (
+          <p role="alert" className="bg-danger/10 px-3 py-1 text-sm text-danger">
+            Autosave failed: the browser could not store this project. Use Save to keep your work.
+          </p>
+        )}
         <div className="flex flex-1 overflow-hidden">
           <ToolSidebar />
-          <div className="flex flex-1 items-center justify-center overflow-auto bg-neutral-950">
+          <div className="flex flex-1 overflow-auto bg-neutral-950">
             <Canvas />
           </div>
           <div className="flex w-64 flex-col overflow-y-auto border-l border-neutral-700">

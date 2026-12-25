@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { AUTOSAVE_KEY, saveAutosave, loadAutosave, clearAutosave } from './autosave'
 import { createEmptyProject } from '../store/projectStore'
 
@@ -26,5 +26,19 @@ describe('autosave', () => {
     saveAutosave(createEmptyProject('Auto', 4, 4))
     clearAutosave()
     expect(loadAutosave()).toBeNull()
+  })
+
+  it('saveAutosave reports whether it worked, and a failure keeps the previous copy', () => {
+    const first = createEmptyProject('First', 4, 4)
+    expect(saveAutosave(first)).toBe(true)
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    try {
+      expect(saveAutosave(createEmptyProject('Second', 4, 4))).toBe(false)
+    } finally {
+      setItem.mockRestore()
+    }
+    expect(loadAutosave()).toEqual(first)
   })
 })

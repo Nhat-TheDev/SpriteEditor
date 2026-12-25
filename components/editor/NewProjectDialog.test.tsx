@@ -70,4 +70,26 @@ describe('NewProjectDialog', () => {
     fireEvent.change(screen.getByLabelText(/width/i), { target: { value: '032' } })
     expect(screen.getByLabelText(/width/i)).toHaveValue(32)
   })
+
+  it('asks before discarding unsaved work, and stays open when the answer is no', () => {
+    useProjectStore.getState().newProject('Drawing', 4, 4)
+    useProjectStore.getState().paintAt(0, 0, '#ff0000')
+    useProjectStore.getState().commitStroke('Pencil')
+    const onClose = vi.fn()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      render(<NewProjectDialog open={true} onClose={onClose} />)
+      const create = screen.getByRole('button', { name: /create/i })
+      fireEvent.click(create)
+      expect(useProjectStore.getState().project.name).toBe('Drawing')
+      expect(onClose).not.toHaveBeenCalled()
+
+      confirm.mockReturnValue(true)
+      fireEvent.click(create)
+      expect(useProjectStore.getState().project.name).toBe('Untitled')
+      expect(onClose).toHaveBeenCalled()
+    } finally {
+      confirm.mockRestore()
+    }
+  })
 })

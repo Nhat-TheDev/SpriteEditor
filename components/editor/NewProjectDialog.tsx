@@ -90,6 +90,8 @@ export function NewProjectDialog({ open, onClose }: NewProjectDialogProps) {
             type="button"
             className="rounded bg-accent px-3 py-1 text-sm text-on-accent transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-800"
             onClick={() => {
+              const { isDirty } = useProjectStore.getState()
+              if (isDirty && !window.confirm('Discard unsaved changes and start a new project?')) return
               newProject(name, Number(width) || 32, Number(height) || 32)
               onClose()
             }}
