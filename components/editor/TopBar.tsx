@@ -59,13 +59,11 @@ export function TopBar({ onNewProject }: TopBarProps) {
   async function handleExportPng() {
     const blob = await exportFramePNG(settledProject(useProjectStore.getState()))
     downloadBlob(blob, `${project.name}.png`)
-    markSaved()
   }
 
   async function handleExportSpritesheet() {
     const blob = await exportSpritesheetPNG(settledProject(useProjectStore.getState()))
     downloadBlob(blob, `${project.name}-spritesheet.png`)
-    markSaved()
   }
 
   return (

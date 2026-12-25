@@ -102,6 +102,19 @@ describe('TopBar saving and opening', () => {
     expect(Array.from(ctx.getImageData(1, 1, 1, 1).data)).toEqual([255, 0, 0, 255])
   })
 
+  it.each([/export png/i, /export spritesheet/i])('%s leaves the project unsaved', async (name) => {
+    render(<TopBar onNewProject={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name }))
+    await waitFor(() => expect(downloads).toHaveLength(1))
+    expect(useProjectStore.getState().isDirty).toBe(true)
+  })
+
+  it('marks the project as saved when Save is clicked', () => {
+    render(<TopBar onNewProject={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }))
+    expect(useProjectStore.getState().isDirty).toBe(false)
+  })
+
   it('drops the autosaved copy once the project is saved', () => {
     saveAutosave(useProjectStore.getState().project)
     render(<TopBar onNewProject={() => {}} />)

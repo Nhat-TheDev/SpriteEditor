@@ -27,7 +27,7 @@ Verification order before committing: `npm run lint` → `npx tsc --noEmit` → 
 - History is full-state snapshots, capped at 50 entries.
 - Symmetry mirroring applies only to Pencil/Eraser/Line/Rectangle/Ellipse/Fill — never Eyedropper or Move/Lasso.
 - Lasso scale is uniform only (no independent width/height handles).
-- Autosave to `localStorage` every 5 minutes, only when `isDirty === true`; reset on export or Save Project.
+- Autosave to `localStorage` every 5 minutes, only when `isDirty === true`; reset on Save Project only, since an exported PNG does not keep layers or frames.
 - Export PNG/spritesheet preserves pixels 1:1, no scaling.
 - No Next.js API routes, no external drawing/animation libraries.
 
