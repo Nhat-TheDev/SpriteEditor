@@ -58,9 +58,20 @@ describe('serializeProject / deserializeProject', () => {
     expect(opened.activeLayerId).toBe(project.layers[0].id)
   })
 
+  it.each([
+    ['keeps a layer opacity', 0.5, 0.5],
+    ['makes a layer from before opacity existed fully opaque', undefined, 1],
+    ['limits an opacity above 1', 3, 1],
+    ['limits an opacity below 0', -1, 0],
+  ])('%s', (_name, opacity, expected) => {
+    const project = createEmptyProject('Opacity', 2, 2)
+    const layers = [{ ...project.layers[0], opacity }]
+    expect(deserializeProject(JSON.stringify({ ...project, layers })).layers[0].opacity).toBe(expected)
+  })
+
   it('keeps layer fields it does not know about', () => {
     const project = createEmptyProject('Future', 2, 2)
-    const layers = [{ ...project.layers[0], opacity: 0.5 }]
+    const layers = [{ ...project.layers[0], locked: true }]
     expect(deserializeProject(JSON.stringify({ ...project, layers })).layers).toEqual(layers)
   })
 })

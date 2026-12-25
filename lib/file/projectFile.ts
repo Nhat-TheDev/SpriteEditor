@@ -21,6 +21,13 @@ function repairProject(project: Project): Project {
   const { width, height, layers, frames, activeFrameIndex, activeLayerId } = project
   return {
     ...project,
+    // Older files predate layer opacity — default it to fully opaque.
+    layers: layers.map((layer) => ({
+      ...layer,
+      opacity: typeof layer.opacity === 'number' && !Number.isNaN(layer.opacity)
+        ? Math.min(1, Math.max(0, layer.opacity))
+        : 1,
+    })),
     frames: frames.map((frame) => ({
       ...frame,
       layerPixels: Object.fromEntries(
