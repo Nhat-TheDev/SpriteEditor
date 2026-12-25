@@ -694,3 +694,59 @@ describe('Canvas pointer accuracy', () => {
     for (const edge of ['0,3', '7,3', '3,0', '3,7']) expect(cells).toContain(edge)
   })
 })
+
+describe('Canvas pan limits', () => {
+  // the 4px canvas is fitted at zoom 64: 256px wide, 172px free on either side
+  function renderIn600() {
+    useProjectStore.getState().newProject('Test', 4, 4)
+    const viewport = document.createElement('div')
+    Object.defineProperty(viewport, 'clientWidth', { value: 600, configurable: true })
+    Object.defineProperty(viewport, 'clientHeight', { value: 600, configurable: true })
+    document.body.appendChild(viewport)
+    render(<Canvas />, { container: viewport })
+    return viewport
+  }
+
+  function visibleX() {
+    const { panX, zoom, project } = useProjectStore.getState()
+    const width = project.width * zoom
+    const left = Math.max(0, (600 - width) / 2) + panX * zoom
+    return Math.min(600, left + width) - Math.max(0, left)
+  }
+
+  it.each([-5000, 5000])('keeps part of the canvas in view when dragged by %ipx', (distance) => {
+    renderIn600()
+    const canvas = screen.getByTestId('sprite-canvas')
+    fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0, button: 1 })
+    fireEvent.pointerMove(canvas, { clientX: distance, clientY: distance, buttons: 4 })
+    fireEvent.pointerUp(canvas, { clientX: distance, clientY: distance })
+    expect(visibleX()).toBeCloseTo(32)
+  })
+
+  it('brings the canvas back when zooming would leave it out of view', () => {
+    renderIn600()
+    act(() => useProjectStore.getState().setZoom(2))
+    act(() => useProjectStore.getState().setPan(-140, 0))
+    act(() => useProjectStore.getState().setZoom(64))
+    expect(visibleX()).toBeCloseTo(32)
+  })
+
+  it('brings the canvas back when the viewport shrinks', () => {
+    let resized = () => {}
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized = callback }
+      observe() {}
+      disconnect() {}
+    })
+    try {
+      const viewport = renderIn600()
+      act(() => useProjectStore.getState().setPan(0, -6))
+      Object.defineProperty(viewport, 'clientHeight', { value: 300, configurable: true })
+      act(() => resized())
+      // 256px canvas in 300px starts 22px down; 32px of it has to stay visible
+      expect(useProjectStore.getState().panY).toBeCloseTo((32 - 256 - 22) / 64)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})

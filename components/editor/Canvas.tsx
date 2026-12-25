@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useProjectStore } from '../../lib/store/projectStore'
 import { compositeFrame, pixelsToImageData } from '../../lib/canvas/compositing'
 import { pasteSelection } from '../../lib/canvas/transform'
-import { screenToPixel, clampZoom } from '../../lib/canvas/zoomPan'
+import { screenToPixel, clampZoom, clampPan } from '../../lib/canvas/zoomPan'
 import { bresenhamLine, rectanglePoints, ellipseInBox } from '../../lib/canvas/drawing'
 
 const TOOL_LABELS: Record<string, string> = {
@@ -13,6 +13,7 @@ const TOOL_LABELS: Record<string, string> = {
 }
 
 const VIEWPORT_PADDING = 32
+const MIN_VISIBLE_CANVAS = 32
 
 // Below this the rasterised buffer collapses to nothing and the drag can never
 // be undone by dragging back out, so corner resizing stops here.
@@ -130,6 +131,34 @@ export function Canvas() {
     setPan(0, 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectRevision])
+
+  function panInView(x: number, y: number) {
+    const viewport = containerRef.current?.parentElement
+    if (!viewport) return { x, y }
+    return {
+      x: clampPan(x, project.width, zoom, viewport.clientWidth, MIN_VISIBLE_CANVAS),
+      y: clampPan(y, project.height, zoom, viewport.clientHeight, MIN_VISIBLE_CANVAS),
+    }
+  }
+
+  // Panning starts on the canvas itself, so a canvas that zooming or a smaller
+  // viewport (more layers, a resized window) pushed out of view could not be
+  // dragged back.
+  useEffect(() => {
+    const viewport = containerRef.current?.parentElement
+    if (!viewport) return
+    const keepInView = () => {
+      const current = useProjectStore.getState()
+      const next = panInView(current.panX, current.panY)
+      if (next.x !== current.panX || next.y !== current.panY) setPan(next.x, next.y)
+    }
+    keepInView()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(keepInView)
+    observer.observe(viewport)
+    return () => observer.disconnect()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoom, project.width, project.height])
 
   // Onion skin lives on its own canvas underneath the real one rather than
   // being blended into the same ImageData: putImageData replaces rather than
@@ -267,7 +296,8 @@ export function Canvas() {
       const start = panStartRef.current
       const dx = (e.clientX - start.clientX) / zoom
       const dy = (e.clientY - start.clientY) / zoom
-      setPan(start.panX + dx, start.panY + dy)
+      const next = panInView(start.panX + dx, start.panY + dy)
+      setPan(next.x, next.y)
       return
     }
     if (activeTool === 'lasso' && !selection && isPaintingRef.current) {
